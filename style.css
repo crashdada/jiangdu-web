@@ -76,6 +76,29 @@ main { padding: 0 12px 40px; }
 
 .hint { font-size: 12px; color: var(--muted); line-height: 1.6; margin: 6px 2px; }
 
+.preview-box {
+  background: var(--card);
+  border-radius: var(--radius);
+  padding: 8px 10px 10px;
+  margin: 8px 0;
+}
+.preview-box[hidden] { display: none; }
+.preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.preview-bar .spacer { flex: 1; }
+.preview-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+  margin-top: 6px;
+  background: #1a1a1a;
+}
+.preview-canvas[hidden] { display: none; }
+
 .section { font-size: 14px; font-weight: 500; margin: 18px 2px 8px; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }

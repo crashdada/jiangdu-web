@@ -229,6 +229,82 @@ function clusterBottomRow(botFaces, tileW, tileH) {
   return groups;
 }
 
+/** 判断检测框是否为横放牌（如品字暗刻的横躺牌） */
+function isHorizontalTile(d) {
+  const w = d.box[2] - d.box[0];
+  const h = d.box[3] - d.box[1];
+  return w > h * 1.15;
+}
+
+/**
+ * 基于几何特征判断双排手牌是否整体倒置 180°：
+ * 正立摆放时：上排为副露（全竖立/暗杠），下排为手牌（含横放品字暗刻与对子）。
+ * 若横放牌出现在上排或暗杠出现在下排，说明整张图上下倒置。
+ */
+function detectInvertedRows(topFaces, botFaces, anGangYs, splitY) {
+  if (!topFaces.length || !botFaces.length) return false;
+  const topHoriz = topFaces.filter(isHorizontalTile).length;
+  const botHoriz = botFaces.filter(isHorizontalTile).length;
+  let topAnGangs = 0;
+  let botAnGangs = 0;
+  for (const cy of anGangYs) {
+    if (cy < splitY) topAnGangs++;
+    else botAnGangs++;
+  }
+  const uprightScore = botHoriz * 3 + topAnGangs * 4;
+  const invertedScore = topHoriz * 3 + botAnGangs * 4;
+  return invertedScore > uprightScore;
+}
+
+/** 供浏览器端本地 YOLO 调用：快速判断当前检出结果是否为 180° 倒置 */
+export function isUpsideDown(dets) {
+  if (!dets || dets.length < 4) return false;
+  const normal = dets.filter((d) => !FLOWER_CODES.includes(d.tile));
+  if (normal.length < 4) return false;
+  const { tileW, tileH } = estimateTileSize(normal);
+
+  const backs = normal.filter((d) => d.tile === 'BACK').sort((a, b) => boxCenter(a.box)[0] - boxCenter(b.box)[0]);
+  const faces = normal.filter((d) => d.tile !== 'BACK');
+  const anGangYs = [];
+  const usedB = new Set();
+  for (let i = 0; i <= backs.length - 3; i++) {
+    if (usedB.has(i) || usedB.has(i + 1) || usedB.has(i + 2)) continue;
+    const [c1x, c1y] = boxCenter(backs[i].box);
+    const [c2x, c2y] = boxCenter(backs[i + 1].box);
+    const [c3x, c3y] = boxCenter(backs[i + 2].box);
+    if (
+      Math.abs(c2x - c1x) < 1.35 * tileW &&
+      Math.abs(c3x - c2x) < 1.35 * tileW &&
+      Math.abs(c2y - c1y) < 0.35 * tileH &&
+      Math.abs(c3y - c2y) < 0.35 * tileH
+    ) {
+      usedB.add(i); usedB.add(i + 1); usedB.add(i + 2);
+      anGangYs.push((c1y + c2y + c3y) / 3);
+    }
+  }
+
+  if (faces.length < 2) return false;
+  const sortedYs = faces.map((f) => boxCenter(f.box)[1]).sort((a, b) => a - b);
+  let maxGap = 0;
+  let gapMid = sortedYs[0];
+  for (let i = 1; i < sortedYs.length; i++) {
+    const g = sortedYs[i] - sortedYs[i - 1];
+    if (g > maxGap) {
+      maxGap = g;
+      gapMid = (sortedYs[i] + sortedYs[i - 1]) / 2;
+    }
+  }
+  if (maxGap <= 0.55 * tileH) return false;
+
+  const topFaces = [];
+  const botFaces = [];
+  for (const f of faces) {
+    if (boxCenter(f.box)[1] < gapMid) topFaces.push(f);
+    else botFaces.push(f);
+  }
+  return detectInvertedRows(topFaces, botFaces, anGangYs, gapMid);
+}
+
 export function groupDetections(dets) {
   if (!dets || !dets.length) {
     const empty = [];
@@ -333,6 +409,7 @@ export function groupDetections(dets) {
   let topFaces = [];
   let botFaces = [];
   let splitY = 0;
+  let inverted = false;
 
   if (remFaces.length) {
     const sortedYs = remFaces.map((f) => boxCenter(f.box)[1]).sort((a, b) => a - b);
@@ -351,6 +428,13 @@ export function groupDetections(dets) {
       for (const f of remFaces) {
         if (boxCenter(f.box)[1] < splitY) topFaces.push(f);
         else botFaces.push(f);
+      }
+      const anGangYs = groups
+        .filter((g) => g.kind === 'AN_GANG')
+        .map((g) => boxCenter(g.boxes[0])[1]);
+      if (detectInvertedRows(topFaces, botFaces, anGangYs, splitY)) {
+        inverted = true;
+        [topFaces, botFaces] = [botFaces, topFaces];
       }
     } else {
       // 单排情况：按品字/空间聚类处理
@@ -395,17 +479,18 @@ export function groupDetections(dets) {
     }
   }
 
-  // 排序：先上排副露，再下排手牌；同排从左到右
+  // 排序：先副露排，再手牌排；同排从左到右（倒置时镜像还原）
   validGroups.sort((a, b) => {
     const aCy = boxCenter(a.boxes[0])[1];
     const bCy = boxCenter(b.boxes[0])[1];
-    const aIsBot = splitY > 0 && aCy >= splitY ? 1 : 0;
-    const bIsBot = splitY > 0 && bCy >= splitY ? 1 : 0;
+    const aIsBot = splitY > 0 ? (inverted ? (aCy < splitY ? 1 : 0) : (aCy >= splitY ? 1 : 0)) : 0;
+    const bIsBot = splitY > 0 ? (inverted ? (bCy < splitY ? 1 : 0) : (bCy >= splitY ? 1 : 0)) : 0;
     if (aIsBot !== bIsBot) return aIsBot - bIsBot;
-    return a.boxes[0][0] - b.boxes[0][0];
+    return inverted ? (b.boxes[0][0] - a.boxes[0][0]) : (a.boxes[0][0] - b.boxes[0][0]);
   });
 
   validGroups.groups = validGroups;
   validGroups.flowers = flowers;
+  validGroups.inverted = inverted;
   return validGroups;
 }

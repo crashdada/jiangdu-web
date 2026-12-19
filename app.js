@@ -4,7 +4,7 @@ import { huZi, fan, multiplier, groupHuZi, tileFacts } from './engine.js';
 import { PROSE_PROMPT, NAMES_PROMPT, ROT_PROMPT, FLOWER_PROMPT } from './prompts.js';
 import { parseProse, parseOrderedNames, mergeNames } from './parse.js';
 import { detect as yoloDetect, warmup as yoloWarmup } from './yolo.js';
-import { groupDetections } from './group.js';
+import { groupDetections, isUpsideDown } from './group.js';
 import { HONOR_CODES as HONORS, FLOWERS, CN_DIGITS as CN, tileLabel, flowerCodeOf } from './tiles.js';
 
 /* ============ 展示用文字 ============ */
@@ -25,9 +25,16 @@ const state = {
   roundWind: null,
   settings: loadSettings(),
   lastRot: null,
+  lastBaseCanvas: null,
+  lastDeg: 0,
+  previewOpen: true,
   busy: false,
   engineUsed: null,
 };
+
+function isScorableTile(code) {
+  return Boolean(code && code !== 'JOKER' && code !== 'BACK');
+}
 
 function loadSettings() {
   let raw = {};
@@ -51,9 +58,9 @@ function ownFlower() { return state.seat == null ? null : FLOWERS[state.seat].co
 function currentHand() {
   const sw = seatWind();
   const rw = state.roundWind == null ? null : HONORS[state.roundWind];
-  // 还没选牌名的组不参与算分
+  // 还没选牌名或非算分占位（百搭/牌背）的组不参与算分
   const groups = state.groups
-    .filter((g) => g.tile)
+    .filter((g) => isScorableTile(g.tile))
     .map((g) => {
       const tags = [];
       if (sw && g.tile === sw) tags.push('MEN_FENG');
@@ -153,7 +160,7 @@ function render() {
     windBox.appendChild(b);
   });
 
-  $('ver').textContent = '0.7.4';
+  $('ver').textContent = '0.7.5';
 }
 
 function groupCard(g, i) {
@@ -163,7 +170,7 @@ function groupCard(g, i) {
   const row1 = document.createElement('div');
   row1.className = 'row1';
   const nameTxt = g.tile ? `${kindLabel(g.kind)} ${tileLabel(g.tile)}` : `${kindLabel(g.kind)} ？`;
-  const huTxt = g.tile ? `${groupHuZi(g)} 胡` : '点此选牌';
+  const huTxt = isScorableTile(g.tile) ? `${groupHuZi(g)} 胡` : '点此选牌';
   row1.innerHTML = `<span class="name">${nameTxt}</span><span class="hu">${huTxt}</span>`;
   row1.style.cursor = 'pointer';
   row1.onclick = () => openPicker(g.kind, i);
@@ -482,42 +489,103 @@ function parseResult(raw) {
   return { groups, flowers };
 }
 
+function drawPreview(canvas, dets) {
+  const box = $('preview-box');
+  const pc = $('preview-canvas');
+  if (!box || !pc || !canvas) return;
+  const maxW = 960;
+  const scale = Math.min(1, maxW / canvas.width);
+  pc.width = Math.round(canvas.width * scale);
+  pc.height = Math.round(canvas.height * scale);
+  const ctx = pc.getContext('2d');
+  ctx.drawImage(canvas, 0, 0, pc.width, pc.height);
+
+  const fontSize = Math.max(12, Math.round(16 * scale));
+  ctx.font = `bold ${fontSize}px -apple-system, BlinkMacSystemFont, sans-serif`;
+  ctx.lineWidth = Math.max(2, Math.round(2.5 * scale));
+
+  for (const d of dets || []) {
+    const x0 = d.box[0] * scale;
+    const y0 = d.box[1] * scale;
+    const w = (d.box[2] - d.box[0]) * scale;
+    const h = (d.box[3] - d.box[1]) * scale;
+    const color = d.tile === 'BACK' ? '#2e7d32' : d.tile === 'JOKER' ? '#d81b60' : '#00c853';
+    ctx.strokeStyle = color;
+    ctx.strokeRect(x0, y0, w, h);
+
+    const lbl = tileLabel(d.tile);
+    const tw = ctx.measureText(lbl).width;
+    const lh = fontSize + 4;
+    const ly = Math.max(0, y0 - lh);
+    ctx.fillStyle = color;
+    ctx.fillRect(x0, ly, tw + 8, lh);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(lbl, x0 + 4, ly + fontSize - 1);
+  }
+
+  box.hidden = false;
+  pc.hidden = !state.previewOpen;
+  const toggleBtn = $('btn-toggle-preview');
+  if (toggleBtn) toggleBtn.textContent = state.previewOpen ? '收起识别图' : '展开识别图';
+}
+
+async function runLocalYolo(base, initDeg, allowAutoFlip) {
+  let deg = ((initDeg % 360) + 360) % 360;
+  let upright = deg ? rotateCanvas(base, deg) : base;
+
+  $('rot-hint').textContent = '正在本地 YOLO 识别中（模型加载/推理中）…';
+  try {
+    let dets = await yoloDetect(upright);
+    if (allowAutoFlip && dets.length >= 4 && isUpsideDown(dets)) {
+      deg = (deg + 180) % 360;
+      upright = deg ? rotateCanvas(base, deg) : base;
+      $('rot-hint').textContent = '检测到图片倒置，正在自动转正 180° 重识…';
+      dets = await yoloDetect(upright);
+    }
+
+    state.lastRot = deg;
+    state.lastDeg = deg;
+    drawPreview(upright, dets);
+
+    if (dets.length >= 2) {
+      const res = groupDetections(dets);
+      state.groups = Array.isArray(res) ? res : (res.groups || []);
+      state.flowers = res.flowers || [];
+      state.engineUsed = '本地 YOLO';
+      render();
+      updateHint();
+      return;
+    }
+    throw new Error(`检出牌数过少（仅 ${dets.length} 张），未能成组。请尝试点「转 90° / 转 180° 重识」或靠近重拍。`);
+  } catch (e) {
+    state.engineUsed = null;
+    updateHint();
+    // 用户明确指定本地 YOLO 时，严禁自动静默回退到云端
+    const errMsg = (e && (e.message || e.stack)) || String(e);
+    alert('【本地 YOLO 识别异常】\n' + errMsg + '\n\n如需使用云端识别，请点击右上角设置切换为「云端大模型」。');
+    if (e && typeof e === 'object') e._alerted = true;
+    throw e;
+  }
+}
+
 async function recognizeFile(file) {
   const url = await fileToDataUrl(file);
   const img = await loadImage(url);
   const base = canvasOf(img, 1600);
+  state.lastBaseCanvas = base;
 
-  // 仅云端模式调用大模型朝向判定；本地 YOLO 模式完全离线，不发起无效网络请求
-  const deg = (state.settings.engine === 'cloud' && state.settings.key)
-    ? await detectRotation(base)
-    : 0;
+  // 本地 YOLO：完全离线，自动处理竖拍转横与 180° 倒置转正
+  if (state.settings.engine !== 'cloud') {
+    const initDeg = base.height > base.width ? 90 : 0;
+    await runLocalYolo(base, initDeg, true);
+    return;
+  }
+
+  // 云端模式调用大模型朝向判定
+  const deg = state.settings.key ? await detectRotation(base) : 0;
   const upright = deg ? rotateCanvas(base, deg) : base;
   state.lastRot = deg;
-
-  // 本地 YOLO：一次给出「位置 + 牌名」，分组由几何完成，不需要联网
-  if (state.settings.engine !== 'cloud') {
-    $('rot-hint').textContent = '正在本地 YOLO 识别中（模型加载/推理中）…';
-    try {
-      const dets = await yoloDetect(upright);
-      if (dets.length >= 2) {
-        const res = groupDetections(dets);
-        state.groups = Array.isArray(res) ? res : (res.groups || []);
-        state.flowers = res.flowers || [];
-        state.engineUsed = '本地 YOLO';
-        render();
-        updateHint();
-        return;
-      }
-      throw new Error(`检出牌数过少（仅 ${dets.length} 张），未能成组。请确保牌面清晰无反光。`);
-    } catch (e) {
-      state.engineUsed = null;
-      updateHint();
-      // 用户明确指定本地 YOLO 时，严禁自动静默回退到云端
-      const errMsg = (e && (e.stack || e.message)) || String(e);
-      alert('【本地 YOLO 识别异常】\n' + errMsg + '\n\n如需使用云端识别，请点击右上角设置切换为「云端大模型」。');
-      throw e;
-    }
-  }
+  state.lastDeg = deg;
 
   if (!state.settings.key) {
     throw new Error('未填写云端 API Key。请点击右上角齿轮设置填写 DeepSeek Key。');
@@ -568,7 +636,7 @@ async function recognizeFile(file) {
 
   state.groups = merged;
   state.flowers = flowers;
-  state.engineUsed = 'cloud';
+  state.engineUsed = '云端大模型';
   render();
 
   if (!r.groups.length) alert('模型没认出任何牌组。请确认牌是正面朝上、分组摆好的。');
@@ -644,7 +712,7 @@ function bind() {
     try {
       await recognizeFile(f);
     } catch (e) {
-      alert('识别失败：' + (e.message || e));
+      if (!e || !e._alerted) alert('识别失败：' + (e && e.message ? e.message : e));
     } finally {
       setBusy(false);
     }
@@ -652,13 +720,44 @@ function bind() {
   $('file-cam').onchange = onFile;
   $('file-pick').onchange = onFile;
 
+  const toggleBtn = $('btn-toggle-preview');
+  if (toggleBtn) {
+    toggleBtn.onclick = () => {
+      state.previewOpen = !state.previewOpen;
+      $('preview-canvas').hidden = !state.previewOpen;
+      toggleBtn.textContent = state.previewOpen ? '收起识别图' : '展开识别图';
+    };
+  }
+
+  const rerunRotate = async (delta) => {
+    if (!state.lastBaseCanvas || state.busy) return;
+    setBusy(true);
+    try {
+      await runLocalYolo(state.lastBaseCanvas, state.lastDeg + delta, false);
+    } catch (e) {
+      if (!e || !e._alerted) alert('识别失败：' + (e && e.message ? e.message : e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const rot90Btn = $('btn-rot-90');
+  if (rot90Btn) rot90Btn.onclick = () => rerunRotate(90);
+  const rot180Btn = $('btn-rot-180');
+  if (rot180Btn) rot180Btn.onclick = () => rerunRotate(180);
+
   $('btn-clear').onclick = () => {
     if (!confirm('清空本手牌？')) return;
     state.groups = [];
     state.flowers = [];
     state.seat = null;
     state.roundWind = null;
+    state.lastBaseCanvas = null;
+    state.lastRot = null;
+    state.engineUsed = null;
+    const pb = $('preview-box');
+    if (pb) pb.hidden = true;
     render();
+    updateHint();
   };
 
   // 万一又卡在旧缓存，点这个：注销 Service Worker、清缓存、带时间戳防缓存重载
@@ -726,7 +825,7 @@ $('s-key').value = state.settings.key || '';
 if (state.settings.engine === 'yolo') {
   setTimeout(() => {
     yoloWarmup().then((ok) => {
-      if (!ok) console.warn('YOLO 模型加载失败，识别时会回退云端');
+      if (!ok) console.warn('YOLO 模型预热失败，将在拍照识别时重试加载');
       else console.log('YOLO 模型就绪');
     });
   }, 1500);

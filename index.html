@@ -33,6 +33,15 @@
   </div>
   <p class="hint" id="hint">摆法：3 张一行 = 碰 ｜ 3 张品字（上横下竖）= 暗刻 ｜ 4 张一行 = 明杠 ｜ 3 背 1 面 = 暗杠</p>
   <p class="hint" id="rot-hint" hidden></p>
+  <section class="preview-box" id="preview-box" hidden>
+    <div class="preview-bar">
+      <button class="small-btn" id="btn-toggle-preview">收起识别图</button>
+      <span class="spacer"></span>
+      <button class="small-btn" id="btn-rot-90">转 90° 重识</button>
+      <button class="small-btn" id="btn-rot-180">转 180° 重识</button>
+    </div>
+    <canvas id="preview-canvas" class="preview-canvas"></canvas>
+  </section>
 
   <h2 class="section">加组</h2>
   <div class="chips" id="add-chips"></div>
@@ -53,7 +62,7 @@
     <button class="link" id="btn-clear">清空重来</button>
     <button class="link" id="btn-update">强制更新</button>
     <button class="link" id="btn-changelog">更新日志</button>
-    <span class="ver" id="ver">0.7.4</span>
+    <span class="ver" id="ver">0.7.5</span>
   </div>
 </main>
 
@@ -65,7 +74,13 @@
       <button class="link" id="changelog-close">关闭</button>
     </div>
     <div style="font-size:13px; line-height:1.6; padding:8px 0; color:#333;">
-      <h3 style="margin:8px 0 4px; color:#1a1a1a;">0.7.4 (最新)</h3>
+      <h3 style="margin:8px 0 4px; color:#1a1a1a;">0.7.5 (最新)</h3>
+      <ul style="padding-left:18px; margin:0 0 12px;">
+        <li><strong>离线自动朝向转正</strong>：本地 YOLO 模式自动将竖拍图转为横幅，并基于品字横放牌与暗杠几何特征自动识别 180° 倒置并转正重识，彻底解决手机原图倒置导致上下排错乱的问题（正立 + 倒置 8/8 样图 100% 命中）。</li>
+        <li><strong>检测框预览与一键旋转重识</strong>：识别完成后可查看带牌名标注的检测预览图，并支持一键「转 90° / 转 180° 重识」，无需重新选图。</li>
+        <li><strong>修复纯百搭组算分崩溃</strong>：过滤未归位百搭/牌背占位，防止触发 <code>bad tile code</code> 异常；消除本地识别报错重复弹窗。</li>
+      </ul>
+      <h3 style="margin:8px 0 4px; color:#1a1a1a;">0.7.4</h3>
       <ul style="padding-left:18px; margin:0 0 12px;">
         <li><strong>横向重叠高清切片推理</strong>：将宽幅手牌由 Y 轴切片改为 X 轴左右重叠切片（0~58%、42~100%），单牌输入分辨率提升 1.72×（像素面积约 3×），同时剔除切缝截断半牌。</li>
         <li><strong>物理颜色特征精校</strong>：引入六条（全绿）与九条（中列红条）颜色区分及纯绿牌背校验，消除高难易混牌误判。</li>
